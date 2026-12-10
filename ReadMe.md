@@ -1,4 +1,4 @@
-# ⚡ Async Reverse Proxy in C
+# ⚡ Async Web Proxy in C
 
 > A high-performance, event-driven web server and reverse proxy written from scratch in C.
 > It is a **build-to-learn** project: every feature starts with studying the concepts behind it, then building it yourself.
@@ -8,7 +8,7 @@
 ## 🎯 Vision
 
 The goal is a small, very fast **asynchronous** web server, in the same family as nginx, HAProxy or Envoy. Each part of it is written by hand, so that by the end you understand every layer:
-
+ 
 ```
             ┌──────────────────────────────────────────────┐
  Client ──► │  TLS termination ─► HTTP parser ─► Router    │

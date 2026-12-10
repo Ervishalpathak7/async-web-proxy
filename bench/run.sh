@@ -22,6 +22,7 @@
 #   PROXY_WORKERS=N             proxy worker threads (default: cores - WRK_THREADS)
 #   SWEEP_CONNS="16 64 256 1024 4096"
 #   SWEEP_WORKERS="1 2 4 ..."   (default: powers of two up to PROXY_WORKERS)
+#   SWEEP_REPEAT=3              runs per worker count; the median is reported
 #   H2_STREAMS=32               concurrent streams per HTTP/2 / HTTP/3 connection
 #   HTTP_PORT=18080 TLS_PORT=18443 ORIGIN1=19101 ORIGIN2=19102
 #   PIN=1                       Linux only: pin proxy and load generator to
@@ -62,6 +63,7 @@ else
     WARMUP=${WARMUP:-3}
     SWEEP_CONNS=${SWEEP_CONNS:-"16 64 256 1024 4096"}
 fi
+if [ "$QUICK" = 1 ]; then SWEEP_REPEAT=${SWEEP_REPEAT:-1}; else SWEEP_REPEAT=${SWEEP_REPEAT:-3}; fi
 WRK_THREADS=${WRK_THREADS:-4}
 CONNS=${CONNS:-256}
 H2_STREAMS=${H2_STREAMS:-32}
@@ -312,8 +314,26 @@ if [ "$HAVE_H2LOAD" = 1 ]; then
         fi
     fi
 fi
-want h1-newconn && run_wrk h1-newconn conn http/1.1 "new connection per request" "$CONNS" "$H/" "Connection: close"
-want tls-handshake && run_wrk tls-handshake conn "http/1.1+tls" "full TLS handshake per request" "$CONNS" "$S/" "Connection: close"
+# Connection-per-request runs leave tens of thousands of sockets in TIME_WAIT, which
+# exhausts the ~16k loopback ephemeral ports and starves whatever runs next. Wait
+# for them to drain before (and after) each churn scenario.
+drain_time_wait() {
+    local i=0 n
+    while n=$(netstat -an 2>/dev/null | grep -c TIME_WAIT) && [ "$n" -gt 2000 ] && [ "$i" -lt 90 ]; do
+        [ "$i" = 0 ] && printf '  (waiting for %s TIME_WAIT sockets to drain)\n' "$n"
+        sleep 1
+        i=$((i + 1))
+    done
+}
+if want tls-handshake; then
+    drain_time_wait
+    run_wrk tls-handshake conn "http/1.1+tls" "full TLS handshake per request" "$CONNS" "$S/" "Connection: close"
+fi
+if want h1-newconn; then
+    drain_time_wait
+    run_wrk h1-newconn conn http/1.1 "new connection per request" "$CONNS" "$H/" "Connection: close"
+fi
+drain_time_wait
 
 if want payload; then
     for size in 1024 16384 262144; do
@@ -334,11 +354,13 @@ fi
 if want sweep-workers; then
     for w in $SWEEP_WORKERS; do
         start_proxy "$w"
-        if [ "$HAVE_H2LOAD" = 1 ]; then
-            run_h2load "workers-$w" sweep-workers h2 "$w" 64 "$S/"
-        else
-            run_wrk "workers-$w" sweep-workers http/1.1 "$w" "$CONNS" "$H/"
-        fi
+        for rep in $(seq 1 "$SWEEP_REPEAT"); do # the report keeps the median run
+            if [ "$HAVE_H2LOAD" = 1 ]; then
+                run_h2load "workers-$w@r$rep" sweep-workers h2 "$w" 64 "$S/"
+            else
+                run_wrk "workers-$w@r$rep" sweep-workers http/1.1 "$w" "$CONNS" "$H/"
+            fi
+        done
     done
     start_proxy "$PROXY_WORKERS"
 fi

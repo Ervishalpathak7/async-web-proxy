@@ -104,6 +104,18 @@ def load(dirpath):
                 r[k] = int(r[k])
             r["peak_rss_mb"] = peak_rss_mb(dirpath / "raw" / f"{r['name']}.rss")
             rows.append(r)
+    # Repeated runs are named "<name>@r<k>": keep the median-throughput run.
+    groups = {}
+    for r in rows:
+        base = r["name"].split("@")[0]
+        groups.setdefault(base, []).append(r)
+    rows = []
+    for base, rs in groups.items():
+        rs.sort(key=lambda r: r["rps"])
+        med = dict(rs[len(rs) // 2])
+        med["name"] = base
+        med["runs"] = [round(r["rps"]) for r in rs]
+        rows.append(med)
     status = None
     if (dirpath / "status.json").exists():
         try:
@@ -326,9 +338,16 @@ def main():
                   f"{top['rps']:,.0f} req/s (p99 {flat(top['p99_us'])})"
                   + (f", using {top['peak_rss_mb']:.0f} MB RSS" if top["peak_rss_mb"] else ""))
     sw = sorted(group("sweep-workers"), key=lambda r: int(r["param"]))
+    scaling = None
     if len(sw) >= 2 and sw[0]["rps"]:
         a, b = sw[0], sw[-1]
+        scaling = b["rps"] / a["rps"]
         proto = "HTTP/2" if a["tool"] == "h2load" else "HTTP/1.1"
+    if sw and sw[0]["param"] == "1":
+        a = sw[0]
+        hl.append(f"**{a['rps']:,.0f} req/s from a single event-loop thread** "
+                  f"({'HTTP/2 over TLS' if a['tool'] == 'h2load' else 'HTTP/1.1'}, cache hit)")
+    if scaling and scaling >= 1.5:
         hl.append(f"**{b['rps'] / a['rps']:.1f}× throughput scaling** from {a['param']} to {b['param']} worker threads "
                   f"({a['rps']:,.0f} → {b['rps']:,.0f} req/s over {proto}), one shared-nothing event loop per thread")
     pl = group("payload")
@@ -343,13 +362,15 @@ def main():
         w("<details><summary>Resume-ready one-liner</summary>\n")
         parts = []
         if main_rows:
-            parts.append(f"{short_rps(best['rps'])} req/s")
+            parts.append(f"{short_rps(best['rps'])} req/s peak ({'HTTP/2' if best['tool'] == 'h2load' else 'HTTP/1.1'})")
         if "h1-hit" in by:
-            parts.append(f"p99 {flat(by['h1-hit']['p99_us'])}")
+            parts.append(f"{short_rps(by['h1-hit']['rps'])} req/s over HTTP/1.1 at p99 {flat(by['h1-hit']['p99_us'])}")
         if sc:
             parts.append(f"{top['conns']:,} concurrent connections")
-        if len(sw) >= 2:
-            parts.append(f"{b['rps'] / a['rps']:.1f}× multi-core scaling")
+        if scaling and scaling >= 1.5:
+            parts.append(f"{scaling:.1f}× multi-core scaling")
+        elif sw and sw[0]["param"] == "1":
+            parts.append(f"{short_rps(sw[0]['rps'])} req/s on a single thread")
         w("> Built a multi-threaded, event-driven (kqueue/epoll) reverse proxy in C with HTTP/1.1, HTTP/2, HTTP/3 (QUIC), "
           f"TLS 1.3 termination, load balancing and a sharded LRU cache; benchmarked at {', '.join(parts)} "
           f"on a {env.get('cores', '?')}-core {env.get('cpu', 'machine')}.\n")
@@ -408,13 +429,19 @@ def main():
               "is busy, so it cannot show scaling. On CPUs with performance and efficiency cores, the extra "
               "workers land on slower cores and gains flatten.\n")
         base = sw[0]["rps"] / int(sw[0]["param"]) if sw[0]["rps"] else 0
-        w("| Worker threads | Req/s | Speed-up | Efficiency | p99 / max |")
-        w("|---:|---:|---:|---:|---:|")
+        if scaling is not None and scaling < 1.5:
+            w("**Read with care:** throughput barely grows with workers here, because one worker already "
+              "keeps the load generator (on the same machine) busy. To measure real scaling, run the load "
+              "generator on another machine, or use `PIN=1` on a Linux host with many cores.\n")
+        w("| Worker threads | Req/s (median) | Runs | Speed-up | Efficiency | p99 / max |")
+        w("|---:|---:|---|---:|---:|---:|")
         for r in sw:
             n = int(r["param"])
             sp = r["rps"] / sw[0]["rps"] if sw[0]["rps"] else 0
             eff = r["rps"] / (base * n) if base else 0
-            w(f"| {n} | **{fnum(r['rps'])}** | {sp:.2f}× | {100 * eff:.0f}% | {flat(r['p99_us'])} / {flat(r['max_us'])} |")
+            runs = " / ".join(short_rps(x) for x in r["runs"])
+            w(f"| {n} | **{fnum(r['rps'])}** | {runs} | {sp:.2f}× | {100 * eff:.0f}% | "
+              f"{flat(r['p99_us'])} / {flat(r['max_us'])} |")
         w("")
         (charts / "scaling.svg").write_text(combo_chart(
             [r["param"] for r in sw], [r["rps"] for r in sw], None,
