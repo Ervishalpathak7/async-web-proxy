@@ -1,9 +1,5 @@
 # Build output
-/build/
-/build-*/
-/cmake-build-*/
-compile_commands.json
-CMakeLists.txt.user
+
 
 # Generated certificates and runtime files
 /certs/
@@ -29,5 +25,3 @@ CMakeLists.txt.user
 *.gcno
 *.gcov
 
-# Benchmark runs (bench/RESULTS.md and bench/charts/ hold the latest summary)
-/bench/results/
